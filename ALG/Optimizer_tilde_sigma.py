@@ -242,7 +242,8 @@ class ALG():
             
             if self.isSameInitial:
                 for i in range(self.sim_time):
-                    StartModelSet[i] = [start_model, y_opt, model_copy, model_bk]
+                    StartModelSet[i] = [copy.deepcopy(start_model), y_opt.clone().detach(),
+                                        copy.deepcopy(model_copy), copy.deepcopy(model_bk)]
                 break
 
             StartModelSet[i] = [start_model, y_opt, model_copy, model_bk]
@@ -404,7 +405,7 @@ class ALG():
             self.b = b
         # elif self.model_type == 'DRO':
         else:
-            #b = 64/eps**2*(self.start_model.std_x**2+(1+6*(2-lr_y*self.mu_y)/lr_y/self.mu_y/(1-lr_y*self.mu_y)*self.start_model.std_y**2)) 
+            # b = 64/eps**2*(self.start_model.std_x**2+(1+6*(2-lr_y*self.mu_y)/lr_y/self.mu_y/(1-lr_y*self.mu_y)*self.start_model.std_y**2)) 
             #b = int(max(b,min_b))
             # b = min(self.b,len(self.targets))
             b = int(np.ceil(32 * (np.log(4/alpha))**2 /(xi**2)))

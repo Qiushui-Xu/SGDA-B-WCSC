@@ -40,10 +40,11 @@ print(f'data:{data_name},number_of_data:{train_set.data.shape[0]},dim_features:{
 b = 10
 for stdx,stdy in[(1,1)]:
     for kappa,mu_y in [(5,1),(10,1),(50,1)]:
+    # for kappa,mu_y in [(5,1)]:
         model_type = 'Q'  # Q: projection_y=False,DRO,FairCNN: projection_y=True
-        sim_time = 10
-        max_iter = 10000
-        freq = 10000  # print result by freq
+        sim_time = 3
+        max_iter = 40000
+        freq = 5000  # print result by freq
         my_optimizer = ALG(train_set=train_set, data_name=data_name, mu_y=mu_y, kappa=kappa,
                            sim_time=sim_time, max_iter=max_iter,
                            freq=freq, is_show_result=True, is_save_data=True,

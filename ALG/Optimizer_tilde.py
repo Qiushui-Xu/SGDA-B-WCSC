@@ -1,21 +1,16 @@
-from ctypes.wintypes import MAX_PATH
 import random
-from typing import final
 import torch
 import numpy as np
 import copy
 import pickle
-import random
 import math
-from collections import OrderedDict
-from importlib import reload
+import os
+from datetime import datetime
 from ALG.Utils import projection_simplex_bisection as pj_y
-#from ALG.Utils import projection_simplex_sort2 as pj_y
-from ALG.Utils import projection_simplex_sort as pjy_y2
-#from ALG.Utils import projection_l2 as pj_y
 from ALG.Utils import projection_l2 as pj_x
 from ALG.Utils import getxyFromStateModel, computeGrad
-from  collections import  defaultdict
+from ALG.Models import ProblemDRO
+from collections import defaultdict
 
 def call_model(model_type):
     if model_type == 'Q':
@@ -28,11 +23,66 @@ def call_model(model_type):
         from ALG.Models import FairCNN as Model
     return Model
 
-def estimate_L_mu(Q_model):
-    eig_Q = torch.real(torch.linalg.eigvals(Q_model.Q))
-    estimated_L = eig_Q.max()
-    estimated_mu = eig_Q.min()
-    return estimated_L, estimated_mu
+def estimate_tilde_sigma(model: ProblemDRO, data_by_batch, target_by_batch, batch_index, b):
+    """Estimate initial tilde_sigma by sampling 100 random points, computing 20
+    single-sample stochastic gradients at each, and taking the max sample std
+    across all points. Returns (sigma_x, sigma_y) separately."""
+    if model.name[0] == 'Q':
+        max_std_x = 0.0
+        max_std_y = 0.0
+        for _ in range(100):
+            grads_x = []
+            grads_y = []
+            rand_x = 100 + 10 * 2 * (torch.rand_like(model.x, requires_grad=True) - 0.5)
+            rand_y = 100 + 10 * 2 * (torch.rand_like(model.dual_y, requires_grad=True) - 0.5)
+            loss = rand_x.T @ model.A @ rand_y + 1 / 2 * rand_x.T @ model.Q @ rand_x - model.mu_y / 2 * torch.norm(rand_y) ** 2
+            for _ in range(20):
+                epsx = 2 * (torch.rand_like(model.x) - 0.5) * model.std_x
+                epsy = 2 * (torch.rand_like(model.dual_y) - 0.5) * model.std_y
+                loss2 = loss + rand_x.T @ epsx + rand_y.T @ epsy
+                grad_x = torch.autograd.grad(loss2, rand_x, retain_graph=True)[0]
+                grad_y = torch.autograd.grad(loss2, rand_y, create_graph=True)[0]
+                grads_x.append(grad_x.clone().detach())
+                grads_y.append(grad_y.clone().detach())
+            grads_x = torch.stack(grads_x)
+            grads_y = torch.stack(grads_y)
+            std_x = torch.std(grads_x, dim=0).max().item()
+            std_y = torch.std(grads_y, dim=0).max().item()
+            max_std_x = max(max_std_x, std_x)
+            max_std_y = max(max_std_y, std_y)
+        sigma_x = max_std_x
+        sigma_y = max_std_y
+    else:
+        sigma_x, sigma_y = model.estimate_var(data_by_batch, target_by_batch, b, sim_times=100)
+    return sigma_x, sigma_y
+
+
+def estimate_sigma(model: ProblemDRO, data_by_batch, target_by_batch, batch_index, b, n_samples=20):
+    """Estimate sample variance of stochastic gradients at the current point.
+
+    Returns (var_x, var_y): max-over-coordinates sample variance for x and y
+    gradients respectively, using n_samples single-sample stochastic gradients.
+    """
+    if model.name[0] == 'Q':
+        grads_x = []
+        grads_y = []
+        for _ in range(n_samples):
+            model.zero_grad()
+            epsx = 2 * (torch.rand_like(model.x, requires_grad=True) - 0.5) * model.std_x
+            epsy = 2 * (torch.rand_like(model.dual_y, requires_grad=True) - 0.5) * model.std_y
+            loss = model.loss(data_by_batch, batch_index, target_by_batch)
+            loss2 = loss + model.x.T @ epsx + model.dual_y.T @ epsy
+            loss2.backward()
+            grads_x.append(torch.cat([p.grad.data.clone().flatten()
+                                      for n, p in model.named_parameters() if n != 'dual_y']))
+            grads_y.append(model.dual_y.grad.clone().flatten())
+        grads_x = torch.stack(grads_x)
+        grads_y = torch.stack(grads_y)
+        var_x = torch.var(grads_x, dim=0).max()
+        var_y = torch.var(grads_y, dim=0).max()
+    else:
+        var_x, var_y = model.estimate_var(data_by_batch, target_by_batch, b, sim_times=100)
+    return var_x, var_y
 
 class ALG():
     def __init__(self, train_set, data_name, mu_y, kappa = 10,
@@ -99,15 +149,7 @@ class ALG():
 
         self.generate_initial_model()
         self.load_initial_model(0)
-        
-        if model_type == 'Q':
-            estimated_L, estimated_mu = estimate_L_mu(self.start_model)
-            self.estimated_L = estimated_L # max eigenvalue of Q
-            self.estimated_mu = estimated_mu # min eigenvalue of Q
-        else:
-            self.estimated_L = self.mu_y
-            self.estimated_mu = self.mu_y
-        
+
     def reset_initial_model(self):
         #initilize start model
         model_type = self.model_type
@@ -140,7 +182,8 @@ class ALG():
             
             if self.isSameInitial:
                 for i in range(self.sim_time):
-                    StartModelSet[i] = [start_model, y_opt, model_copy, model_bk]
+                    StartModelSet[i] = [copy.deepcopy(start_model), y_opt.clone().detach(),
+                                        copy.deepcopy(model_copy), copy.deepcopy(model_bk)]
                 break
 
             StartModelSet[i] = [start_model, y_opt, model_copy, model_bk]
@@ -296,34 +339,49 @@ class ALG():
         s = 0
         restart_simu_time = 0
 
-        #update batchsize
         if force_b>=1:
             b = force_b
             self.b = b
         else:
-            #b = 64/eps**2*(self.start_model.std_x**2+(1+6*(2-lr_y*self.mu_y)/lr_y/self.mu_y/(1-lr_y*self.mu_y)*self.start_model.std_y**2)) 
-            #b = int(max(b,min_b))
             b = min(self.b,len(self.targets))
         max_iters = [random.randint(1, self.max_iter) for _ in range(T)]
 
         for sim in range(self.sim_time): 
             #initilize the line search parameters
             find = False # whether find finite squence until max iteration
-            # L = self.mu_y
-            L = self.estimated_L
-            mu = self.estimated_mu
+            L = self.mu_y
             sim_find = True # whether finding lr_x,lr_y in this simluation
             self.load_initial_model(sim)
             self.start_model.dual_y.data = self.y_opt.clone()
 
+            data_by_batch, target_by_batch, batch_index = self.prepare_batch(self.start_model, b)
+            tilde_sigma_x, tilde_sigma_y = estimate_tilde_sigma(self.start_model, data_by_batch, target_by_batch, batch_index, b)
+
+            if self.model_type == 'Q':
+                sigma_x = tilde_sigma_x * gamma
+                sigma_y = sigma_x
+            else:
+                sigma_x, sigma_y = estimate_sigma(self.start_model, data_by_batch, target_by_batch, batch_index, b)
+                sigma_x = sigma_x * gamma
+                sigma_y = sigma_y * gamma
+            print(f'Initial tilde_sigma_x: {tilde_sigma_x}, tilde_sigma_y: {tilde_sigma_y}, sigma_x: {sigma_x/gamma}, sigma_y: {sigma_y/gamma}')
+
+            retry = -1
             while not find:
+                retry += 1
+                if retry > 0:
+                    print(f"############### Contraction {retry} ###############")
+
                 #shrink the stepsize conditions and change configs accordingly
                 find = True
                 L = L / gamma
-                mu = mu * gamma
+                sigma_x = sigma_x / gamma
+                sigma_y = sigma_y / gamma
+
+                print(f'Contraction {retry}, L: {L}, mu_y: {self.mu_y}, sigma_x: {sigma_x}, sigma_y: {sigma_y}')
                 lr_y = 1 / L
                 rho = ((1+12/N)**(1/2)-1)/24
-                lr_x = N*rho*mu**2*lr_y**3
+                lr_x = N*rho*self.mu_y**2*lr_y**3
 
                 for t in range(T):
                     s = sim*T+t
@@ -346,7 +404,7 @@ class ALG():
                     print('Phi0 =',Phi0)
                     self.model_curr.load_state_dict(copy.deepcopy(self.start_model.state_dict()))
                     #self.max_iter is the max K
-                    eps = 64/self.max_iter/lr_y**3/mu*(max(0,Phi0 - self.start_model.F_lower)/rho/mu + 6*delta0) # compute the precison we can get according to iteration number
+                    eps = 64/self.max_iter/lr_y**3/self.mu_y*(max(0,Phi0 - self.start_model.F_lower)/rho/self.mu_y + 6*delta0) # compute the precison we can get according to iteration number
                     eps = eps**(1/2)
 
                     #initilize the block
@@ -358,7 +416,7 @@ class ALG():
                     # Split the shuffled indices into M blocks of approximately equal size
                     blocks = np.array_split(indices, N)
 
-                    self.record['config'][s] = {'lr_x':lr_x,'lr_y':lr_y,'b':b,'eps':eps,'N':N,'K':self.max_iter,'real_K':max_iter,'L':L,'mu_y':self.mu_y,'mu':mu.detach().cpu().numpy(),'std_x':self.start_model.std_x, 'std_y':self.start_model.std_y,'is_force_b':force_b>=1}
+                    self.record['config'][s] = {'lr_x':lr_x,'lr_y':lr_y,'b':b,'eps':eps,'N':N,'K':self.max_iter,'real_K':max_iter,'L':L,'mu':self.mu_y,'sigma_x':sigma_x,'sigma_y':sigma_y,'tilde_sigma_x':tilde_sigma_x,'tilde_sigma_y':tilde_sigma_y,'std_x':self.start_model.std_x, 'std_y':self.start_model.std_y,'is_force_b':force_b>=1}
                     self.record['config'][s]['method'] = method
                     self.record['config'][s]['pjx'] = self.projection_x
                     self.record['config'][s]['pjy'] = self.projection_y
@@ -383,14 +441,11 @@ class ALG():
                             batch_index = data_loader_dumb
                             batch_start = 0
                         else:
-                            #drop the incomplete data if they can not form a full batch
-                            #data_loader_dumb = torch.randperm(self.total_number_data).to(self.device)
                             data_loader_dumb = self.batchselect()
                             batch_start = 0
                             continue
-                        #print(torch.sum(self.model_curr.dual_y[batch_index]>0))
 
-                        data_by_batch = torch.index_select(self.data,0,index=batch_index) #unseueeze is to make [64,28,28] to [64,1,28,28]
+                        data_by_batch = torch.index_select(self.data,0,index=batch_index)
                         target_by_batch = torch.index_select(self.targets,0,index=batch_index)
 
                         #compute the gradients of current model using batches
@@ -435,8 +490,7 @@ class ALG():
                                         param.data = torch.tensor(pj_y(projection_center.cpu().detach().numpy()),dtype=torch.float64,device=self.device)
                                     else:
                                         param.data = param.data + lr_y*param.grad.data
-                                            
-                        #we wont use this
+
                         def AGDA_B(lr_x,lr_y):
                             nonlocal find
                             #update x 
@@ -502,12 +556,6 @@ class ALG():
                             find = False
                             break
 
-                    # start line search after all iterations
-                    # print('------------------------contraction times', self.record['contraction_times'][s], 'is finished------------------------')
-                    # print('sigma =',lr_y, 'tau =',lr_x)
-                
-                                    #assert contraction_times<=100
-                        
                 if self.record['contraction_times'][s] >=100:
                     sim_find = False
                     break
@@ -522,9 +570,10 @@ class ALG():
                     Phik = self.model_curr.loss(self.data, full_batch, self.targets).item()
                     # eq (31) in the paper
                     lcondition = min_norm_square_sto_grad
-                    rcondition = 4*N/lr_x*(max(0,Phi0 - Phik) + 6*rho*mu*delta0) \
-                        + 4*len(self.record['norm_square_sto_grad_x'][s])/b*(self.model_curr.std**2
-                                                                            +(1+6*(2-lr_y*mu)/lr_y/mu/(1-lr_y*mu)*self.model_curr.std**2)
+                    denom = 1 - lr_y * self.mu_y if lr_y * self.mu_y != 1 else 1e-6
+                    rcondition = 4*N/lr_x*(max(0,Phi0 - Phik) + 6*rho*self.mu_y*delta0) \
+                        + 4*len(self.record['norm_square_sto_grad_x'][s])/b*(sigma_x**2
+                                                                            +(1+6*(2-lr_y*self.mu_y)/lr_y/self.mu_y/denom)*sigma_y**2
                                                                             )
                     rcondition = rcondition/self.max_iter
 
@@ -532,11 +581,25 @@ class ALG():
                     if lcondition>rcondition:
                         find = False
                         foo = self.record['contraction_times'][s]
-                        print(f'Contraction {foo} fails, gap={lcondition-rcondition}, lcondition={lcondition}, rcondition={rcondition}, Phi0={Phi0}, Phik={Phik}\n')  
+                        print(f'Contraction {foo} fails, current_iter={self.record["iter"][s]}, gap={lcondition-rcondition}, lcondition={lcondition}, rcondition={rcondition}, Phi0={Phi0}, Phik={Phik}\n')  
                     else:
-                        find = True
-                        foo = self.record['contraction_times'][s]
-                        print(f'Contraction {foo} successes!!! Gap={lcondition-rcondition}, lcondition={lcondition}, rcondition={rcondition}, Phi0={Phi0}, Phik={Phik}\n')       
+                        data_by_batch, target_by_batch, batch_index = self.prepare_batch(self.start_model, b)
+                        est_var_x, est_var_y = estimate_sigma(self.model_curr, data_by_batch, target_by_batch, batch_index, b)
+                        lhs_x = (1 - 1.0 / b) * est_var_x
+                        lhs_y = (1 - 1.0 / b) * est_var_y
+                        rhs_x = 1.5 * tilde_sigma_x ** 2
+                        rhs_y = 1.5 * tilde_sigma_y ** 2
+                        print(f'Variance test: (1-1/{b})*var_x={lhs_x:.4e} vs 1.5*sigma_x^2={rhs_x:.4e}, '
+                              f'(1-1/{b})*var_y={lhs_y:.4e} vs 1.5*sigma_y^2={rhs_y:.4e}')
+                        if lhs_x <= rhs_x and lhs_y <= rhs_y:
+                            find = True
+                            foo = self.record['contraction_times'][s]
+                            print(f'Contraction {foo} successes, current_iter={self.record["iter"][s]}!!! Gap={lcondition-rcondition}, lcondition={lcondition}, rcondition={rcondition}, Phi0={Phi0}, Phik={Phik}\n')       
+                        else:
+                            tilde_sigma_x = tilde_sigma_x / gamma
+                            tilde_sigma_y = tilde_sigma_y / gamma
+                            foo = self.record['contraction_times'][s]
+                            print(f'Contraction {foo} fails (sigma test), current_iter={self.record["iter"][s]}, new tilde_sigma_x: {tilde_sigma_x}, tilde_sigma_y: {tilde_sigma_y}, gap={lcondition-rcondition}, lcondition={lcondition}, rcondition={rcondition}, Phi0={Phi0}, Phik={Phik}\n')
 
             if not sim_find:
                 print(f'{s}th sim failed ({restart_simu_time} trys), restarting...')
@@ -559,8 +622,8 @@ class ALG():
             else:
                 foo = self.data_name
                 save_kappa = 1
-            import os
-            folder_path = './result_data/tilde' + foo + '_muy_' + str(self.mu_y) + '_kappa_' + str(save_kappa) + '_b_' + str(self.b)
+            current_time = datetime.now().strftime("%Y%m%d")
+            folder_path = './result_data/tilde_' + foo + '_muy_' + str(self.mu_y) + '_kappa_' + str(save_kappa) + '_b_' + str(self.b) + '_sim_' + str(self.sim_time) + '_' + current_time
             if not os.path.exists(folder_path):
                 os.makedirs(folder_path)
             file_name =  folder_path + '/' + method 
@@ -580,12 +643,9 @@ class ALG():
         if not tol:
             tol = self.maxsolver_tol
 
-        #print(f'maximizer solver start, the stepsize is {lr_y}')
         Model = call_model(self.model_type)
-        #load the start model
         model_tmp = Model(data_size=self.data_size,mu_y=self.mu_y,kappa=self.kappa, device=self.device,injected_noise_x=self.std_x, injected_noise_y=self.std_y).to(self.device)
         model_tmp.load_state_dict(copy.deepcopy(start.state_dict()))
-        debug = copy.deepcopy(start.state_dict())
         optimizer = optim.Adam([model_tmp.dual_y], lr=lr_y)
         #initialize the data loader
         data_loader_dumb = self.batchselect(model=model_tmp).to(self.device)
@@ -628,12 +688,7 @@ class ALG():
                 data_by_batch = None
                 target_by_batch = None
 
-            if self.model_type == 'DRO' and 0:
-                y = model_tmp.exact_y_opt(data_by_batch,batch_index, target_by_batch)
-                y = torch.tensor(pj_y(y.cpu().detach().numpy()),device=self.device)
-                return y
-            elif self.model_type == 'Q':
-                # y = model_tmp.exact_y_opt(data_by_batch,batch_index, target_by_batch).clone()
+            if self.model_type == 'Q':
                 y = model_tmp.exact_y_opt(None, None, None).clone()
                 if self.projection_y:
                     y = torch.tensor(pj_y(y.cpu().detach().numpy()), device=self.device)
@@ -654,33 +709,19 @@ class ALG():
                 for (name,param) in model_tmp.named_parameters():
                     if name == 'dual_y':
                         if self.projection_y:
-                            # debug = param.data.clone()
-                            # assert torch.abs(torch.sum(param.data)-1)<1e-2
                             projection_center =  param.data - lr_y*param.grad.data
                             param.data = torch.tensor(pj_y(projection_center.cpu().detach().numpy()),dtype=torch.float64).to(self.device)
                         else:
                             param.data = param.data - lr_y*param.grad.data 
 
             SGDA(lr_y,start)
-            #optimizer.step()
-            
-            
+
             if abs(sum(model_tmp.dual_y.data).item()-1)>1e-4:
                 model_tmp.dual_y.data =  torch.tensor(pj_y(model_tmp.dual_y.data.cpu().detach().numpy()),dtype=torch.float64).to(self.device)
             if abs(sum(model_tmp.dual_y.data).item()-1)>1e-4:
                 print('projection error!!!')
 
             y_gap = torch.norm((model_tmp.dual_y.data.clone() - y_prev)/lr_y)**2
-
-            if 0:
-                y1 = model_tmp.exact_y_opt(data_by_batch,batch_index, target_by_batch)
-                y1 = torch.tensor(pjy_y2(y1.cpu().detach().numpy()),device=self.device)
-                if  torch.norm(model_tmp.dual_y.data - y1)>0.1:
-                    print('error',torch.norm(model_tmp.dual_y.data - y1))
-                
-            #model_tmp.loss(data_by_batch,batch_index, target_by_batch)
-            #model_tmp.dual_y.data=y1
-            #model_tmp.loss(data_by_batch,batch_index, target_by_batch)
 
             if (time.time()-s)//30>=time_counter:
                 time_counter += 1
@@ -1044,7 +1085,23 @@ class ALG():
         sorted_indices = torch.argsort(model.dual_y.data.flatten(),descending=True)
         
         return combined_indices
-    
+
+    def prepare_batch(self, model, b):
+        full_batch = torch.arange(self.total_number_data).to(self.device)
+        data_loader_dumb = self.batchselect()
+        batch_start = 0
+        if batch_start + b <= len(data_loader_dumb):
+            batch_index = data_loader_dumb[batch_start:batch_start + b]
+            batch_start += b
+        elif b >= len(data_loader_dumb):
+            batch_index = data_loader_dumb
+            batch_start = 0
+        else:
+            raise Exception('Unknown error. Should not happen')
+        data_by_batch = torch.index_select(self.data, 0, index=batch_index)
+        target_by_batch = torch.index_select(self.targets, 0, index=batch_index)
+        return data_by_batch, target_by_batch, batch_index
+
     def save_iterates_info(self, s, batch, lr_x, lr_y, chosen_block=None, gx=None, gy=None):
         #record the iter or complexity or epoch for plotting x-axis
         for name in ['iter','epoch','oracle_complexity','sample_complexity']:

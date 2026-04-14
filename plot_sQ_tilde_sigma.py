@@ -23,7 +23,7 @@ for kappa in [5,10,50]:
     b=10
     data_name = f'Q_stdx_{stdx}_stdy_{stdy}' + '_muy_' + str(mu_y) + '_kappa_' + str(kappa) + f'_b_{b}'
     data_path = f'./result_data/{data_name}'
-    newdata_path = f'./result_data/tilde_sigma_K10000_{data_name}_sim_10_20250324'
+    newdata_path = f'./result_data/tilde_sigma_K10000_{data_name}_sim_1_20260329'
 
     for plot_part in ['z']:# ['x','y','z','loss','acc','lr_x','lr_y']:
         G = {}

@@ -125,7 +125,8 @@ class ALG():
             
             if self.isSameInitial:
                 for i in range(self.sim_time):
-                    StartModelSet[i] = [start_model, y_opt, model_copy, model_bk]
+                    StartModelSet[i] = [copy.deepcopy(start_model), y_opt.clone().detach(),
+                                        copy.deepcopy(model_copy), copy.deepcopy(model_bk)]
                 break
 
             StartModelSet[i] = [start_model, y_opt, model_copy, model_bk]

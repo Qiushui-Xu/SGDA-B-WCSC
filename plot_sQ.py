@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 from ALG.Utils import *
 import numpy as np
+import os
 
 # example of pickle
 # l = [1,2,3,4]
@@ -40,6 +41,9 @@ for kappa in [5,10,50]:
         C = 0.0  # value center for log s
 
         for alg_name, file_name in G.items():
+            if not os.path.exists(file_name):
+                print(f'  Skipping {alg_name}: {file_name} not found')
+                continue
             data_xLimit = DATA_LIMIT
             plot_xLimit = PLOT_LIMIT
             with open(file_name, "rb") as fp:  # Unpickling

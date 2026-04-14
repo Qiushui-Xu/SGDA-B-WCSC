@@ -125,7 +125,8 @@ class ALG():
             
             if self.isSameInitial:
                 for i in range(self.sim_time):
-                    StartModelSet[i] = [start_model, y_opt, model_copy, model_bk]
+                    StartModelSet[i] = [copy.deepcopy(start_model), y_opt.clone().detach(),
+                                        copy.deepcopy(model_copy), copy.deepcopy(model_bk)]
                 break
 
             StartModelSet[i] = [start_model, y_opt, model_copy, model_bk]
@@ -610,8 +611,12 @@ class ALG():
             else:
                 batch_index = torch.tensor([],device=self.device)
 
-            data_by_batch = torch.index_select(self.data,0,index=batch_index) #unseueeze is to make [64,28,28] to [64,1,28,28]
-            target_by_batch = torch.index_select(self.targets,0,index=batch_index)
+            if self.model_type == 'DRO':
+                data_by_batch = torch.index_select(self.data,0,index=batch_index) #unseueeze is to make [64,28,28] to [64,1,28,28]
+                target_by_batch = torch.index_select(self.targets,0,index=batch_index)
+            else:
+                data_by_batch = None
+                target_by_batch = None
 
             if self.model_type == 'DRO' and 0:
                 y = model_tmp.exact_y_opt(data_by_batch,batch_index, target_by_batch)
@@ -1001,7 +1006,7 @@ class ALG():
                     foo = self.data_name
                     save_kappa = 1
                 import os
-                folder_path = './result_data/' + foo + '_muy_' + str(self.mu_y) + '_kappa_' + str(save_kappa) + '_b_' + str(self.b) + 'seed_44'
+                folder_path = './result_data/' + foo + '_muy_' + str(self.mu_y) + '_kappa_' + str(save_kappa) + '_b_' + str(self.b)
                 if not os.path.exists(folder_path):
                     os.makedirs(folder_path)
                 file_name =  folder_path + '/' + method 

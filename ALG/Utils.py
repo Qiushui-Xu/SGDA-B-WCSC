@@ -165,24 +165,24 @@ def shadowplot(x: list, y: list, alg_name: str, center=0, alpha=0.5, label_input
               'GS-GDA-B,N=5': 'r',
               'GS-GDA-B,N=3': 'y',
               'GS-GDA-B,N=2': 'y',
-              'primal_line_search_100': 'saddlebrown',\
-              'LS-GS-GDA':'r', 'LS-GS-GDA-S':'b', 'LS-GS-GDA-R':'lightgreen', 'LS-GS-GDA-S-R':'r', \
-              'J-GDA': 'saddlebrown', 
-              'GS-GDA': 'lightgreen', 
-              'TiAda': 'c', \
+              'primal_line_search_100': 'saddlebrown',
+              'LS-GS-GDA':'r', 'LS-GS-GDA-S':'b', 'LS-GS-GDA-R':'lightgreen', 'LS-GS-GDA-S-R':'r',
+              'J-GDA': 'saddlebrown',
+              'GS-GDA': 'lightgreen',
+              'TiAda': 'c',
               'Smooth-AGDA':'m',
-              'VRLM': 'orange'#'bisque',
+              'VRLM': 'orange',
               }
-    linestyle_input = {'GS-GDA-B,N=1': '-', 'J-GDA':'-','GS-GDA':'-' ,'TiAda':'-',\
-                       'GS-GDA-B,N=5': '-','GS-GDA-B,N=3': '-','GS-GDA-B,N=2': '-','GS-GDA-B,N=100': '-', \
-                       'LS-GS-GDA': '-','LS-GS-GDA-S': '-','LS-GS-GDA-R': '-','LS-GS-GDA-S-R': '-',\
+    linestyle_input = {'GS-GDA-B,N=1': '-', 'J-GDA':'-','GS-GDA':'-' ,'TiAda':'-',
+                       'GS-GDA-B,N=5': '-','GS-GDA-B,N=3': '-','GS-GDA-B,N=2': '-','GS-GDA-B,N=100': '-',
+                       'LS-GS-GDA': '-','LS-GS-GDA-S': '-','LS-GS-GDA-R': '-','LS-GS-GDA-S-R': '-',
                        'Smooth-AGDA':'-','VRLM': '-',
                        }
     if is_speical:
         label = {'GS-GDA_lr_y':r'AGDA,$\sigma=1/L$','GS-GDA_lr_x':r'AGDA,$\tau=\Theta(\frac{1}{L\kappa^2})$','GS-GDA_ratio':r'AGDA,$\sigma/\tau =\Theta(\kappa^2)$'}
     else:
-        label = {'TiAda':'TiAda','J-GDA': 'GDA', 'GS-GDA': 'AGDA','Smooth-AGDA':'Sm-AGDA',\
-            'LS-GS-GDA':'AGDA+','LS-GS-GDA-S': 'AGDA+S','LS-GS-GDA-R': 'RAGDA+','LS-GS-GDA-S-R': 'ADGA+SR','VRLM':'VRLM',\
+        label = {'TiAda':'TiAda','J-GDA': 'GDA', 'GS-GDA': 'AGDA','Smooth-AGDA':'Sm-AGDA',
+            'LS-GS-GDA':'AGDA+','LS-GS-GDA-S': 'AGDA+S','LS-GS-GDA-R': 'RAGDA+','LS-GS-GDA-S-R': 'ADGA+SR','VRLM':'VRLM',
             'GS-GDA-B,N=1': 'SGDA-B,N=1',
             'GS-GDA-B,N=5': 'SGDA-B,N=5',
             'GS-GDA-B,N=3': 'SGDA-B,N=3',
@@ -212,7 +212,8 @@ def shadowplot(x: list, y: list, alg_name: str, center=0, alpha=0.5, label_input
         highline = smooth_data(highline,500)
         
     if is_step:
-        plt.scatter(x, mid_line, label = label[label_input], color=colors[alg_name])
+        plt.scatter(x, mid_line, label=label[label_input], color=colors[alg_name],
+                    s=120, zorder=5, edgecolors='black', linewidths=0.8)
         return
     
     print(f'plotting {alg_name}')
