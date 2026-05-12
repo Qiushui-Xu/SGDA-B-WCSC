@@ -104,8 +104,6 @@ class ProblemQ(Problem):
         self.x = nn.Parameter(100+10*2*(torch.rand(self.d_x,1)-0.5),requires_grad=True)
         self.dual_y = nn.Parameter(100+10*2*(torch.rand(self.d_y,1)-0.5), requires_grad=True)
 
-        # self.x = nn.Parameter(1+1*2*(torch.rand(self.d_x,1)-0.5),requires_grad=True)
-        # self.dual_y = nn.Parameter(1+1*2*(torch.rand(self.d_y,1)-0.5), requires_grad=True)
 
     def forward(self, *args):
         return 
@@ -223,7 +221,8 @@ class ProblemDRO(Problem):
         logistic_loss[bax <= -30.0] = -bax[bax <= -30.0]
         # case2:
         logistic_loss[bax > -30.0] = torch.log(1 + torch.exp(-bax[bax > -30.0]))
-        weight_y = torch.index_select(self.dual_y, 0, index=idx)
+        idx_on = idx.to(self.dual_y.device) if isinstance(idx, torch.Tensor) else idx
+        weight_y = torch.index_select(self.dual_y, 0, index=idx_on)
 
         if return_ele_loss:
             return logistic_loss
@@ -291,33 +290,58 @@ class ProblemDRO(Problem):
         print(f'L={self.L_estimated}')
         return self.L_estimated
     
-    def estimate_var(self, data, target, b, sim_times = 100):
-        full_batch = torch.arange(data.shape[0]).to(self.device)
+    def estimate_var(self, data, target, b, sim_times=100, b_y=None):
+        
+        n = int(data.shape[0])
+        bx = min(int(b), n)
+        by = min(int(b if b_y is None else b_y), n)
+        dev = data.device
+
+        full_batch = torch.arange(n, device=dev)
         loss1 = self.loss(data, full_batch, target)
         loss1.backward()
-        gx = [param.grad.data.clone() for name,param in self.named_parameters() if name!='dual_y']
-        gy = [param.grad.data.clone() for name,param in self.named_parameters() if name=='dual_y']
+        gx = [param.grad.data.clone() for name, param in self.named_parameters() if name != 'dual_y']
+        gy = [param.grad.data.clone() for name, param in self.named_parameters() if name == 'dual_y']
         self.zero_grad()
 
-        
-        delta_x = [0]*sim_times
-        delta_y = [0]*sim_times
+        delta_x = [0] * sim_times
+        delta_y = [0] * sim_times
         for sim in range(sim_times):
-            data_loader_dumb = torch.randperm(data.shape[0]).to(self.device)
-            batch_index = data_loader_dumb[:b]
-            data_by_batch = torch.index_select(data,0,index=batch_index) #unseueeze is to make [64,28,28] to [64,1,28,28]
-            target_by_batch = torch.index_select(target,0,index=batch_index)
-            loss2 = self.loss(data_by_batch, batch_index, target_by_batch)
-            loss2.backward()
-            sto_gx = [param.grad.data.clone() for name,param in self.named_parameters() if name!='dual_y']
-            sto_gy = [param.grad.data.clone() for name,param in self.named_parameters() if name=='dual_y']
-            self.zero_grad()
+            if b_y is None:
+                data_loader_dumb = torch.randperm(n, device=dev)
+                batch_index = data_loader_dumb[:bx]
+                data_by_batch = torch.index_select(data, 0, index=batch_index)
+                target_by_batch = torch.index_select(target, 0, index=batch_index)
+                loss2 = self.loss(data_by_batch, batch_index, target_by_batch)
+                loss2.backward()
+                sto_gx = [param.grad.data.clone() for name, param in self.named_parameters() if name != 'dual_y']
+                sto_gy = [param.grad.data.clone() for name, param in self.named_parameters() if name == 'dual_y']
+                self.zero_grad()
 
-            delta_x[sim] = sum([torch.norm(gx[i] - sto_gx[i])**2 for i in range(len(gx))]).item()
-            delta_y[sim] = sum([torch.norm(gy[i] - sto_gy[i])**2 for i in range(len(gy))]).item()
-        #print(f'var_x:{delta_x}')
-        #print(f'var_y:{delta_y}')
+                delta_x[sim] = sum([torch.norm(gx[i] - sto_gx[i]) ** 2 for i in range(len(gx))]).item()
+                delta_y[sim] = sum([torch.norm(gy[i] - sto_gy[i]) ** 2 for i in range(len(gy))]).item()
+            else:
+                perm_x = torch.randperm(n, device=dev)
+                batch_x = perm_x[:bx]
+                db_x = torch.index_select(data, 0, index=batch_x)
+                tb_x = torch.index_select(target, 0, index=batch_x)
+                loss2 = self.loss(db_x, batch_x, tb_x)
+                loss2.backward()
+                sto_gx = [param.grad.data.clone() for name, param in self.named_parameters() if name != 'dual_y']
+                self.zero_grad()
+                delta_x[sim] = sum([torch.norm(gx[i] - sto_gx[i]) ** 2 for i in range(len(gx))]).item()
+
+                perm_y = torch.randperm(n, device=dev)
+                batch_y = perm_y[:by]
+                db_y = torch.index_select(data, 0, index=batch_y)
+                tb_y = torch.index_select(target, 0, index=batch_y)
+                loss2 = self.loss(db_y, batch_y, tb_y)
+                loss2.backward()
+                sto_gy = [param.grad.data.clone() for name, param in self.named_parameters() if name == 'dual_y']
+                self.zero_grad()
+                delta_y[sim] = sum([torch.norm(gy[i] - sto_gy[i]) ** 2 for i in range(len(gy))]).item()
+
         print(f'stdx:{np.sqrt(sum(delta_x)/sim_times)}, stdy:{np.sqrt(sum(delta_y)/sim_times)}')
-        return np.sqrt(sum(delta_x)/sim_times) , np.sqrt(sum(delta_y)/sim_times)
+        return np.sqrt(sum(delta_x) / sim_times), np.sqrt(sum(delta_y) / sim_times)
 
 

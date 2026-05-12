@@ -6,5 +6,7 @@ data.zip
 *.log
 *.pt
 *.pyc
+__pycache__/
 data/
 backup_result/
+.DS_Store

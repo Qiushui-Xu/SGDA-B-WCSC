@@ -4,26 +4,99 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 from ALG.Utils import *
 import numpy as np
+from datetime import datetime
+import glob
+import os
 
 DATA_LIMIT = 5000
 PLOT_LIMIT = 3000
+
+
+def _shortest_nonempty(series_list):
+    """Pick the shortest non-empty trajectory; min(..., key=len) would pick [] if any run failed."""
+    ok = [s for s in series_list if len(s) > 0]
+    if not ok:
+        return None
+    return min(ok, key=len)
+
+
+MASK_TRAJECTORY_OUTLIER_POINTS = True
+PRIMALF_OUTLIER_THRESHOLD = 1.0
+
+
+def _series_to_numpy_flat(seq):
+    if hasattr(seq, 'detach'):
+        seq = seq.detach().cpu().numpy()
+    a = np.asarray(seq, dtype=np.float64).reshape(-1)
+    return a
+
+
+def _primalf_outlier_mask(primal):
+    if not MASK_TRAJECTORY_OUTLIER_POINTS:
+        return None
+    arr = np.array([_series_to_numpy_flat(row) for row in primal], dtype=np.float64)
+    if arr.ndim != 2:
+        return None
+    return (~np.isfinite(arr)) | (arr > PRIMALF_OUTLIER_THRESHOLD)
+
+
+def _mask_points_by_primalf(y, primalf_mask, alg_name, plot_part):
+    """
+    Keep every trajectory, but hide points where the corresponding primalF is bad.
+    Bad VRLM points are defined by the absolute threshold primalF > 100, plus
+    non-finite values and non-positive values on log-scale plots.
+    """
+    if not MASK_TRAJECTORY_OUTLIER_POINTS or alg_name != 'VRLM' or primalf_mask is None:
+        return y
+
+    if plot_part in {'acc', 'lr_x', 'lr_y'}:
+        return y
+
+    arr = np.array([_series_to_numpy_flat(row) for row in y], dtype=np.float64)
+    if arr.ndim != 2:
+        return y
+
+    bad = ~np.isfinite(arr)
+    if primalf_mask.shape == arr.shape:
+        bad |= primalf_mask
+    if plot_part in {'x', 'y', 'z', 'loss', 'primalF'}:
+        bad |= arr <= 0
+
+    masked_count = int(np.sum(bad))
+    if masked_count:
+        print(f'  {alg_name} {plot_part}: masked {masked_count} points by primalF>{PRIMALF_OUTLIER_THRESHOLD:g}/non-finite/log invalid')
+    arr[bad] = np.nan
+    return [row.tolist() for row in arr]
+
 for mu_y in [0.01]:
     data_name = 'gisette' + '_muy_' + str(mu_y) + f'_kappa_{1}_b_{200}'
     data_path = f'./result_data/{data_name}'
-    data_path_new = f'./result_data/tilde_sigma_new_{data_name}'
+
+    result_pattern = f'./result_data/updated_gisette_muy_{mu_y}_kappa_1_sim_*'
+    result_dirs = sorted(glob.glob(result_pattern))
+    if result_dirs:
+        result_path = max(result_dirs, key=lambda d: len(glob.glob(d + '/SGDA_B_updated_N_*')))
+        print(f'Using result_path: {result_path}')
+    else:
+        print(f'No results found, pattern: {result_pattern}')
+        result_path = None
+    data_path_baseline_ms = result_path if result_path else data_path
+
     for plot_part in ['x','y','z','loss','acc','lr_x','lr_y','primalF']:
         G = {}
-        G['GS-GDA-B,N=2'] = data_path +'/primal_line_search_N_2_AGDA'
-        G['GS-GDA-B,N=5'] = data_path +'/primal_line_search_N_5_AGDA'
-        G['GS-GDA-B,N=1'] = data_path +'/primal_line_search_N_1_AGDA'
+        if result_path:
+            for nn in [2, 5, 1]:
+                fp_check = result_path + f'/SGDA_B_updated_N_{nn}_GDA'
+                if os.path.exists(fp_check):
+                    G[f'GS-GDA-B,N={nn}'] = fp_check
         #G['LS-GS-GDA'] = data_path +'/LS-GS-GDA'
         #G['LS-GS-GDA-S'] = data_path + '/LS-GS-GDA-S'
         #G['LS-GS-GDA-R'] = data_path +'/LS-GS-GDA-R'
         # G['LS-GS-GDA-S-R'] = data_path + '/LS-GS-GDA-S-R'
-        G['J-GDA'] = data_path_new +'/GDA'
-        G['GS-GDA'] = data_path_new +'/AGDA'
-        G['TiAda'] = data_path_new +'/TiAda'
-        G['VRLM'] = data_path_new +'/VRLM'
+        G['J-GDA'] = data_path_baseline_ms + '/GDA'
+        G['GS-GDA'] = data_path_baseline_ms + '/AGDA'
+        G['TiAda'] = data_path_baseline_ms + '/TiAda'
+        G['VRLM'] = data_path_baseline_ms + '/VRLM'
 
 
         plt.figure(dpi=150)
@@ -32,7 +105,13 @@ for mu_y in [0.01]:
         is_log = False
         C = 0.0  # value center for log s
 
+        data_xLimit = DATA_LIMIT
+        plot_xLimit = PLOT_LIMIT
         for alg_name, file_name in G.items():
+            if not os.path.exists(file_name):
+                print(f'  Skipping {alg_name}: {file_name} not found')
+                continue
+
             data_xLimit = DATA_LIMIT
             plot_xLimit = PLOT_LIMIT
             with open(file_name, "rb") as fp:  # Unpickling
@@ -52,15 +131,28 @@ for mu_y in [0.01]:
                     valid_line_search = valid_line_search[:10]
                     print(record['contraction_times'])
                 else:
-                    oracle_complexity_counter = min(record['oracle_complexity_counter'], key=len)
-                    sample_complexity_counter = min(record['sample_complexity_counter'], key=len)
-                    iter_counter = min(record['iter_counter'], key=len)
-                    epoch_counter = min(record['epoch_counter'], key=len)
-                    total_oracle_complexity_counter = min(record['total_oracle_complexity_counter'], key=len)
-                    total_sample_complexity_counter = min(record['total_sample_complexity_counter'], key=len)
-                    total_iter_counter = min(record['total_iter_counter'], key=len)
-                    total_epoch_counter = min(record['total_epoch_counter'], key=len)
+                    oracle_complexity_counter = _shortest_nonempty(record['oracle_complexity_counter'])
+                    sample_complexity_counter = _shortest_nonempty(record['sample_complexity_counter'])
+                    iter_counter = _shortest_nonempty(record['iter_counter'])
+                    epoch_counter = _shortest_nonempty(record['epoch_counter'])
+                    total_oracle_complexity_counter = _shortest_nonempty(record['total_oracle_complexity_counter'])
+                    total_sample_complexity_counter = _shortest_nonempty(record['total_sample_complexity_counter'])
+                    total_iter_counter = _shortest_nonempty(record['total_iter_counter'])
+                    total_epoch_counter = _shortest_nonempty(record['total_epoch_counter'])
                     valid_line_search = [i for i in range(len(record['acc']))]
+                if total_iter_counter is None:
+                    print(f'  Skipping {alg_name}: all trajectories empty')
+                    continue
+                valid_line_search = [i for i in valid_line_search if len(record['acc'][i]) > 0]
+                if not valid_line_search:
+                    print(f'  Skipping {alg_name}: no non-empty trajectories after filter')
+                    continue
+                if 'GS-GDA-B,N=' not in alg_name:
+                    kept_counters = [record['total_iter_counter'][i] for i in valid_line_search]
+                    total_iter_counter = _shortest_nonempty(kept_counters)
+                    if total_iter_counter is None:
+                        print(f'  Skipping {alg_name}: no iter counter among kept trajectories')
+                        continue
                 #counter = total_oracle_complexity_counter[:data_xLimit]
                 counter = total_iter_counter[:data_xLimit]
                 data_xLimit = min(data_xLimit, len(counter))
@@ -89,7 +181,16 @@ for mu_y in [0.01]:
                                             range(len(norm_sqaure_full_grad_x[i]))] for i in
                                            range(len(norm_sqaure_full_grad_x))]
 
-
+                if alg_name == 'VRLM':
+                    primalf_mask = _primalf_outlier_mask(primal)
+                    loss = _mask_points_by_primalf(loss, primalf_mask, alg_name, 'loss')
+                    primal = _mask_points_by_primalf(primal, primalf_mask, alg_name, 'primalF')
+                    norm_sqaure_full_grad_x = _mask_points_by_primalf(norm_sqaure_full_grad_x, primalf_mask, alg_name, 'x')
+                    norm_sqaure_full_grad_y = _mask_points_by_primalf(norm_sqaure_full_grad_y, primalf_mask, alg_name, 'y')
+                    norm_sqaure_full_grad_z = _mask_points_by_primalf(norm_sqaure_full_grad_z, primalf_mask, alg_name, 'z')
+                    norm_sqaure_sto_grad_x = _mask_points_by_primalf(norm_sqaure_sto_grad_x, primalf_mask, alg_name, 'x')
+                    norm_sqaure_sto_grad_y = _mask_points_by_primalf(norm_sqaure_sto_grad_y, primalf_mask, alg_name, 'y')
+                    norm_sqaure_sto_grad_z = _mask_points_by_primalf(norm_sqaure_sto_grad_z, primalf_mask, alg_name, 'z')
 
                 # norm_sqaure_sto_grad_x = normlize_data(norm_sqaure_sto_grad_x)
                 # norm_sqaure_sto_grad_y = normlize_data(norm_sqaure_sto_grad_y)
@@ -97,29 +198,26 @@ for mu_y in [0.01]:
                 # norm_sqaure_full_grad_x = normlize_data(norm_sqaure_full_grad_x)
                 # norm_sqaure_full_grad_y = normlize_data(norm_sqaure_full_grad_y)
                 # norm_sqaure_full_grad_z = normlize_data(norm_sqaure_full_grad_z)
-                contraction_times = record['contraction_times']
-                b = record['config'][-1]['b']
-                N = record['config'][-1]['N']
 
                 if plot_part == 'x':
                     shadowplot(counter, norm_sqaure_full_grad_x, label_input=alg_name, alpha=0.5, center=C, is_log=is_log,
-                               is_var=False, alg_name=alg_name)
+                               is_var=False, alg_name=alg_name, plot_part='x')
                 elif plot_part == 'y':
                     shadowplot(counter, norm_sqaure_full_grad_y, label_input=alg_name, alpha=0.5, center=C, is_log=is_log,
-                               is_var=False, alg_name=alg_name)
+                               is_var=False, alg_name=alg_name, plot_part='y')
                 elif plot_part == 'z':
                     shadowplot(counter, norm_sqaure_full_grad_z, label_input=alg_name, alpha=0.5, center=C, is_log=is_log,
                                is_var=False, alg_name=alg_name,plot_part='z')
                 elif plot_part == 'acc':
                     #error = [smooth_data(ele,100) for ele in error]
                     shadowplot(counter, error, label_input=alg_name, alpha=0.5, center=C, is_log=is_log, is_var=False,
-                               alg_name=alg_name)
+                               alg_name=alg_name, plot_part='acc')
                 elif plot_part == 'loss':
                     shadowplot(counter, loss, label_input=alg_name, alpha=0.5, center=C, is_log=is_log, is_var=False,
-                               alg_name=alg_name)
+                               alg_name=alg_name, plot_part='loss')
                 elif plot_part == 'primalF':
                     shadowplot(counter, primal, label_input=alg_name, alpha=0.5, center=C, is_log=is_log, is_var=True,
-                               alg_name=alg_name)
+                               alg_name=alg_name, plot_part='primalF')
                 elif plot_part == 'lr_x':
                     shadowplot(counter, lr_x, label_input=alg_name, alpha=0.5, center=C, is_log=is_log, is_var=False,
                                alg_name=alg_name)
@@ -214,4 +312,7 @@ for mu_y in [0.01]:
             if data_name_tmp[i] == '.':
                 data_name_tmp[i] = '_'
 
-        plt.savefig(f'./figure/old_DRO{"".join(data_name_tmp)}_{plot_part}.pdf', bbox_inches='tight', facecolor='w', dpi=150)
+        current_date = datetime.now().strftime("%Y%m%d")
+        os.makedirs('./figure', exist_ok=True)
+        plt.savefig(f'./figure/DRO{"".join(data_name_tmp)}_{plot_part}_{current_date}.pdf', bbox_inches='tight', facecolor='w', dpi=150)
+        plt.close()

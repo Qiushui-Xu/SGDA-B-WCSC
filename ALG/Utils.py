@@ -195,16 +195,45 @@ def shadowplot(x: list, y: list, alg_name: str, center=0, alpha=0.5, label_input
             y[i]=np.log(y[i])
         temp.append(y[i])
     y = temp
+    y_arr = np.array(y, dtype=np.float64)
 
-    mid_line = [np.average(val) for val in zip(*y)]
-    var =  [np.var(val) for val in zip(*y)]
+    valid_count = np.sum(np.isfinite(y_arr), axis=0)
+    sums = np.nansum(y_arr, axis=0)
+    mid_line = np.full(y_arr.shape[1], np.nan)
+    valid_cols = valid_count > 0
+    mid_line[valid_cols] = sums[valid_cols] / valid_count[valid_cols]
+    centered = y_arr - mid_line
+    var = np.full(y_arr.shape[1], np.nan)
+    var[valid_cols] = np.nansum(centered[:, valid_cols] ** 2, axis=0) / valid_count[valid_cols]
 
     if is_var:
-        lowline = [x-y for x,y in zip(mid_line,var)]
-        highline = [x+y for x,y in zip(mid_line,var)]
+        lowline = mid_line - var
+        highline = mid_line + var
     else:
-        lowline = [np.average(val) - (np.average(val) - np.min(val)) for val in zip(*y)]
-        highline = [np.average(val) + (-np.average(val) + np.max(val)) for val in zip(*y)]
+        lowline = np.full(y_arr.shape[1], np.nan)
+        highline = np.full(y_arr.shape[1], np.nan)
+        lowline[valid_cols] = np.nanmin(y_arr[:, valid_cols], axis=0)
+        highline[valid_cols] = np.nanmax(y_arr[:, valid_cols], axis=0)
+
+    hide_wide_band = (
+        alg_name == 'VRLM'
+        or alg_name == 'GS-GDA'
+        or alg_name.startswith('GS-GDA-B')
+    )
+    if plot_part in {'x', 'y', 'z', 'loss', 'primalF', 'acc'} and hide_wide_band:
+        lowline = np.asarray(lowline, dtype=np.float64)
+        highline = np.asarray(highline, dtype=np.float64)
+        band_bad = ~np.isfinite(lowline) | ~np.isfinite(highline)
+        if plot_part == 'acc':
+            band_bad |= np.isfinite(lowline) & np.isfinite(highline) & ((highline - lowline) > 0.2)
+        else:
+            positive_band = (lowline > 0) & (highline > 0)
+            band_bad |= positive_band & ((np.log10(highline) - np.log10(lowline)) > 3.0)
+            band_bad |= (~positive_band) & np.isfinite(lowline) & np.isfinite(highline)
+        if np.any(band_bad):
+            print(f'  {alg_name} {plot_part}: hidden {int(np.sum(band_bad))} overly wide/non-positive error-band points')
+        lowline[band_bad] = np.nan
+        highline[band_bad] = np.nan
 
     if 0:#plot_part =='z':
         mid_line = smooth_data(mid_line,500)
