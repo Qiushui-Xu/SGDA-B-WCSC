@@ -104,6 +104,8 @@ class ProblemQ(Problem):
         self.x = nn.Parameter(100+10*2*(torch.rand(self.d_x,1)-0.5),requires_grad=True)
         self.dual_y = nn.Parameter(100+10*2*(torch.rand(self.d_y,1)-0.5), requires_grad=True)
 
+        # self.x = nn.Parameter(1+1*2*(torch.rand(self.d_x,1)-0.5),requires_grad=True)
+        # self.dual_y = nn.Parameter(1+1*2*(torch.rand(self.d_y,1)-0.5), requires_grad=True)
 
     def forward(self, *args):
         return 
@@ -291,7 +293,13 @@ class ProblemDRO(Problem):
         return self.L_estimated
     
     def estimate_var(self, data, target, b, sim_times=100, b_y=None):
-        
+        """Gradient noise scale: RMS gap between full-data and minibatch grads.
+
+        If ``b_y`` is None, one minibatch of size ``min(b, n)`` is used for both
+        x- and y-blocks (original behavior). If ``b_y`` is set, x uses
+        ``min(b, n)`` and y uses ``min(b_y, n)`` on independent random batches
+        per simulation index.
+        """
         n = int(data.shape[0])
         bx = min(int(b), n)
         by = min(int(b if b_y is None else b_y), n)

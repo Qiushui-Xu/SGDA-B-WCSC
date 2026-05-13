@@ -1,4 +1,4 @@
-from ALG.Optimizer import *
+from ALG.Optimizer_updated import *
 from ALG.Models import *
 from ALG.Utils import *
 from ALG.dataclass import *
@@ -9,7 +9,7 @@ import numpy as np
 
 parser = argparse.ArgumentParser(description='Select GPU device.')
 parser.add_argument('--gpu', type=int, default=0, help='Index of the GPU to use')
-
+# Unified defaults (same for N=1,2,5): mean(K)≈3000 over N, ell=0 M_x/M_y≈200; from unify_dro_line_search_hyperparams.py (inject 0.1/1.5).
 _EPS_UNIFIED = 5.09514493129921593e-03
 parser.add_argument(
     '--eps_ratio', type=float, default=None,
@@ -24,6 +24,7 @@ parser.add_argument(
     help='Floor for K per contraction (default 1, effectively no minimum clipping). Use 0 to disable.',
 )
 
+# Precomputed at ell=0; same tuple for all N (unified calibration).
 _DRO_CX_CY = {
     1: (3.85597865875792725e-04, 2.30693540830768497e-05),
     2: (3.85597865875792725e-04, 2.30693540830768497e-05),
@@ -151,26 +152,26 @@ for b in [200]:
         _cx5, _cy5 = _cx_cy_for_n(5)
         _cx2, _cy2 = _cx_cy_for_n(2)
         _cx1, _cy1 = _cx_cy_for_n(1)
-        result = my_optimizer.line_search(
-            N=5, gamma=gamma1, gamma_bar=0.85, p=0.1, multiplier=mult,
-            eps_ratio=_eps_ratio_for_n(5), cx_ratio=_cx5, cy_ratio=_cy5, min_K=args.min_k)
+        # result = my_optimizer.line_search(
+        #     N=5, gamma=gamma1, gamma_bar=0.85, p=0.1, multiplier=mult,
+        #     eps_ratio=_eps_ratio_for_n(5), cx_ratio=_cx5, cy_ratio=_cy5, min_K=args.min_k)
         result = my_optimizer.line_search(
             N=2, gamma=gamma1, gamma_bar=0.85, p=0.1, multiplier=mult,
             eps_ratio=_eps_ratio_for_n(2), cx_ratio=_cx2, cy_ratio=_cy2, min_K=args.min_k)
-        result = my_optimizer.line_search(
-            N=1, gamma=gamma1, gamma_bar=0.85, p=0.1, multiplier=mult,
-            eps_ratio=_eps_ratio_for_n(1), cx_ratio=_cx1, cy_ratio=_cy1, min_K=args.min_k)
+        # result = my_optimizer.line_search(
+        #     N=1, gamma=gamma1, gamma_bar=0.85, p=0.1, multiplier=mult,
+        #     eps_ratio=_eps_ratio_for_n(1), cx_ratio=_cx1, cy_ratio=_cy1, min_K=args.min_k)
 
-        my_optimizer.max_iter = 3000  # result['total_iter'][0]
-        sgd_b = b
+        # my_optimizer.max_iter = 3000  # result['total_iter'][0]
+        # sgd_b = b
 
-        beta = 0.9
-        lr_x_vrlm = min(kappa / 40 / L / (24 * kappa ** 2 + 8 * kappa + 5),
-                         np.sqrt(beta) / 48 / (L + 1) / (24 * kappa ** 2 + 7 * kappa + 4)) * 100000
-        lr_y_vrlm = np.sqrt(beta) / 4 / np.sqrt(2) / L
-        result = my_optimizer.optimizer(lr_x=lr_x_vrlm, lr_y=lr_y_vrlm, b0_vrlm=6000,
-                                        beta_vrlm=beta, method='VRLM', b=sgd_b)
-        result = my_optimizer.optimizer(lr_x=1 / 16 / (kappa + 1) ** 2 / L, lr_y=1 / L, method='GDA', b=sgd_b)
-        result = my_optimizer.optimizer(lr_x=1 / 6 / L / (1 + kappa) ** 2, lr_y=1 / L, method='AGDA', b=sgd_b)
-        result = my_optimizer.optimizer(lr_x=1 / 6 / L, lr_y=1 / 144 / L, p=2 * L,
-                                        beta=mu_y / 144 / L / 1600, method='Smooth-AGDA', b=sgd_b)
+        # beta = 0.9
+        # lr_x_vrlm = min(kappa / 40 / L / (24 * kappa ** 2 + 8 * kappa + 5),
+        #                  np.sqrt(beta) / 48 / (L + 1) / (24 * kappa ** 2 + 7 * kappa + 4)) * 100000
+        # lr_y_vrlm = np.sqrt(beta) / 4 / np.sqrt(2) / L
+        # result = my_optimizer.optimizer(lr_x=lr_x_vrlm, lr_y=lr_y_vrlm, b0_vrlm=6000,
+        #                                 beta_vrlm=beta, method='VRLM', b=sgd_b)
+        # result = my_optimizer.optimizer(lr_x=1 / 16 / (kappa + 1) ** 2 / L, lr_y=1 / L, method='GDA', b=sgd_b)
+        # result = my_optimizer.optimizer(lr_x=1 / 6 / L / (1 + kappa) ** 2, lr_y=1 / L, method='AGDA', b=sgd_b)
+        # result = my_optimizer.optimizer(lr_x=1 / 6 / L, lr_y=1 / 144 / L, p=2 * L,
+        #                                 beta=mu_y / 144 / L / 1600, method='Smooth-AGDA', b=sgd_b)

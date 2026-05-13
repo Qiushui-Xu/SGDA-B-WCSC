@@ -29,20 +29,21 @@ for kappa in [5,10,50]:
     data_name = f'Q_stdx_{stdx}_stdy_{stdy}' + '_muy_' + str(mu_y) + '_kappa_' + str(kappa) + f'_b_{b}'
     data_path = f'./result_data/{data_name}'
 
-    result_pattern = f'./result_data/updated_Q_stdx_{stdx}_stdy_{stdy}_muy_{mu_y}_kappa_{kappa}_sim_{sim_time}_*'
-    result_dirs = sorted(glob.glob(result_pattern))
-    if result_dirs:
-        result_path = max(result_dirs, key=lambda d: len(glob.glob(d + '/SGDA_B_updated_N_*')))
-        print(f'Using result_path: {result_path}')
+    updated_pattern = f'./result_data/updated_msrun2gamma08_Q_stdx_{stdx}_stdy_{stdy}_muy_{mu_y}_kappa_{kappa}_sim_{sim_time}_*0508'
+    updated_dirs = sorted(glob.glob(updated_pattern))
+    if updated_dirs:
+        # Pick the directory with the most SGDA_B_updated files (most complete)
+        updated_path = max(updated_dirs, key=lambda d: len(glob.glob(d + '/SGDA_B_updated_N_*')))
+        print(f'Using updated_path: {updated_path}')
     else:
-        print(f'No results found for kappa={kappa}, pattern: {result_pattern}')
-        result_path = None
+        print(f'No updated results found for kappa={kappa}, pattern: {updated_pattern}')
+        updated_path = None
 
     for plot_part in ['z','loss']:# ['x','y','z','loss','acc','lr_x','lr_y']:
         G = {}
-        if result_path:
+        if updated_path:
             for nn in [5, 2, 1]:
-                fp_check = result_path + f'/SGDA_B_updated_N_{nn}_GDA'
+                fp_check = updated_path + f'/SGDA_B_updated_N_{nn}_GDA'
                 if os.path.exists(fp_check):
                     G[f'GS-GDA-B,N={nn}'] = fp_check
         G['TiAda'] = data_path +'/TiAda'
@@ -267,5 +268,5 @@ for kappa in [5,10,50]:
 
         current_date = datetime.now().strftime("%Y%m%d")
         os.makedirs('./figure', exist_ok=True)
-        plt.savefig(f'./figure/Q_stdx_{stdx}_stdy_{stdy}_muy_{mu_y}_kappa_{kappa}_b_{b}_{plot_part}_{current_date}.pdf', bbox_inches='tight', facecolor='w', dpi=150)
+        plt.savefig(f'./figure/updated_Q_stdx_{stdx}_stdy_{stdy}_muy_{mu_y}_kappa_{kappa}_b_{b}_{plot_part}_{current_date}.pdf', bbox_inches='tight', facecolor='w', dpi=150)
         plt.close()

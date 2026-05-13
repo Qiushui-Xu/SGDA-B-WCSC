@@ -5,7 +5,6 @@ import matplotlib.ticker as ticker
 from ALG.Utils import *
 import numpy as np
 from datetime import datetime
-import glob
 import os
 
 DATA_LIMIT = 5000
@@ -68,25 +67,25 @@ def _mask_points_by_primalf(y, primalf_mask, alg_name, plot_part):
     arr[bad] = np.nan
     return [row.tolist() for row in arr]
 
+# Single result folder for baselines and SGDA-B updated runs
+UNIFIED_RESULT_DIR = './result_data/updated_msrun_gisette_muy_0.01_kappa_1_sim_10_20260501'
+
 for mu_y in [0.01]:
     data_name = 'gisette' + '_muy_' + str(mu_y) + f'_kappa_{1}_b_{200}'
     data_path = f'./result_data/{data_name}'
-
-    result_pattern = f'./result_data/updated_gisette_muy_{mu_y}_kappa_1_sim_*'
-    result_dirs = sorted(glob.glob(result_pattern))
-    if result_dirs:
-        result_path = max(result_dirs, key=lambda d: len(glob.glob(d + '/SGDA_B_updated_N_*')))
-        print(f'Using result_path: {result_path}')
+    data_path_new = f'./result_data/tilde_sigma_new_{data_name}'
+    data_path_baseline_ms = UNIFIED_RESULT_DIR
+    updated_path = UNIFIED_RESULT_DIR if os.path.isdir(UNIFIED_RESULT_DIR) else None
+    if updated_path:
+        print(f'Using unified result dir: {updated_path}')
     else:
-        print(f'No results found, pattern: {result_pattern}')
-        result_path = None
-    data_path_baseline_ms = result_path if result_path else data_path
+        print(f'Unified result dir not found: {UNIFIED_RESULT_DIR}')
 
     for plot_part in ['x','y','z','loss','acc','lr_x','lr_y','primalF']:
         G = {}
-        if result_path:
+        if updated_path:
             for nn in [2, 5, 1]:
-                fp_check = result_path + f'/SGDA_B_updated_N_{nn}_GDA'
+                fp_check = updated_path + f'/SGDA_B_updated_N_{nn}_GDA'
                 if os.path.exists(fp_check):
                     G[f'GS-GDA-B,N={nn}'] = fp_check
         #G['LS-GS-GDA'] = data_path +'/LS-GS-GDA'
@@ -314,5 +313,5 @@ for mu_y in [0.01]:
 
         current_date = datetime.now().strftime("%Y%m%d")
         os.makedirs('./figure', exist_ok=True)
-        plt.savefig(f'./figure/DRO{"".join(data_name_tmp)}_{plot_part}_{current_date}.pdf', bbox_inches='tight', facecolor='w', dpi=150)
+        plt.savefig(f'./figure/updated_DRO{"".join(data_name_tmp)}_{plot_part}_{current_date}.pdf', bbox_inches='tight', facecolor='w', dpi=150)
         plt.close()
